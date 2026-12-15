@@ -1,0 +1,18 @@
+cat << 'EOF' > .gitignore
+# Carpetas de compilación de ROS 2 / colcon
+build/
+install/
+log/
+
+# Archivos de Python y compilados
+__pycache__/
+*.py[cod]
+*.so
+*.o
+
+# Editores y sistema
+.vscode/
+.idea/
+*.swp
+.DS_Store
+EOF

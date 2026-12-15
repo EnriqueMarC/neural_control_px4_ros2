@@ -1,0 +1,92 @@
+/position_control_rhonn:
+  ros__parameters:
+
+    gains_position:
+      kp: [14.0, 14.0, 10.0]
+      kv: [2.0, 2.0, 6.0]
+    
+    nn:
+      P_1: [1.0e+1, 1.0e+1]
+      P_2: [1.0e+1, 1.0e+1]
+      Q_1: [2.5e-5, 2.5e-5]
+      Q_2: [5.0e-6, 5.0e-6]
+      k_pd: [300.0, 80.0]
+      R_1: 2.5e-6
+      R_2: 5.0e-7
+      b_z_1: 0.05
+      b_z_2: 0.05
+      dt: 0.005
+      eta: [0.6, 0.5]
+      lambda_chi: [0.65, 0.65]
+      lambda_U: 0.0
+      u_nn_s: false
+      freeze_weights: false
+    
+    mass_scale: 1.0
+    T_u: 5.0
+    mass: 2.0
+    gravity: 9.81
+    max_thrust: 41.7906
+
+/position_control_rvfl:
+  ros__parameters:
+    gains_position:
+      kp: [14.0, 14.0, 10.0]
+      kv: [2.0, 2.0, 6.0]
+    
+    nn:
+      lambda_z: 2.5
+      k_s: 4.0
+      dt: 0.005
+      sigma_z: 1.2
+      A_dist_limit: 1.0
+      b_dist_limit: 0.1
+      n_neurons: 10
+      n_inputs: 2
+      k_N_vec: [0.25, 0.25]
+      beta: 2.0
+      u_nn_s: true
+      enable_compensation: 1.0
+
+    mass: 2.0
+    gravity: 9.81
+    max_thrust: 41.7906
+
+/attitude_control:
+  ros__parameters:
+    gains_attitude:
+      kq: [200.0, 200.0, 100.0]
+      ko: [10.0, 10.0, 5.0]
+    max_torque: [3.8656, 3.3477, 1.2537]
+    inertia: [0.0216666667, 0.0216666667, 0.04]
+    nn:
+      P_1: [1.0e+1, 1.0e+1]
+      P_2: [1.0e+1, 1.0e+1]
+      Q_1: [2.5e-5, 2.5e-5]
+      Q_2: [5.0e-6, 5.0e-6]
+      k_pd: [100.0, 20.0]
+      R_1: 2.5e-6
+      R_2: 5.0e-7
+      b_psi_1: 0.05
+      b_psi_2: 0.05
+      dt: 0.005
+      eta: [0.6, 0.5]
+      lambda_chi: [0.65, 0.65]
+      u_nn_s: false
+      freeze_weights: false
+    T_u: 5.0
+
+/trajectory_setpoint_nn:
+  ros__parameters:
+    Periodo: 15.0
+    circulo:
+      Radio: 1.0
+    a_z: 1.0
+    xy_move: 0.0
+    f_z: 0.2
+    t_r: 5.0
+    t_z: 10.0
+    z_nom_alt: -5.0
+    T_psi: 5.0
+    psi_max_angle: 0.0
+

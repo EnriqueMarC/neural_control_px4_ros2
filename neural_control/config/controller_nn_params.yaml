@@ -91,5 +91,5 @@
     psi_max_angle: 0.5
     T_yaw: 5.0
     yaw_enable: false
-    d_t: 0.01
+    dt: 0.01
 

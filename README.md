@@ -87,9 +87,11 @@ Desde la raíz del workspace (por ejemplo `~/ws_offboard_control`):
 
 ```bash
 cd ~/ws_offboard_control
-colcon build --packages-select control_interfaces neural_control
+colcon build --symlink-install --packages-select control_interfaces neural_control
 source install/setup.bash
 ```
+
+> El flag `--symlink-install` enlaza simbólicamente los archivos de `config/` y `launch/` en `install/share/neural_control/`, permitiendo editar el YAML y volver a lanzar sin recompilar. Si compilas sin `--symlink-install`, vuelve a ejecutar `colcon build --packages-select neural_control` tras modificar el YAML o los launchers.
 
 ---
 
@@ -234,7 +236,7 @@ Cierra el lazo interno de actitud a la frecuencia de `/fmu/out/vehicle_odometry`
 
 ## Launchers (`rhonn` y `rvfl`)
 
-Ambos launchers cargan automáticamente los parámetros desde `~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml`, activan `use_sim_time: True` y asignan prioridades de tiempo real (**Round-Robin**, `chrt -r`) y afinidad de núcleo de CPU (`taskset -c`) a cada nodo.
+Todos los launchers resuelven de forma portable el archivo `config/controller_nn_params.yaml` mediante `get_package_share_directory('neural_control')` (sin rutas absolutas del workspace), activan `use_sim_time: True` y, en el caso de los launchers de control completo, asignan prioridades de tiempo real (**Round-Robin**, `chrt -r`) y afinidad de núcleo de CPU (`taskset -c`) a cada nodo.
 
 ### 1. Launcher RHONN (`rhonn_nn_control.launch.py`)
 
@@ -281,7 +283,7 @@ ros2 launch neural_control trajectory.launch.py
 
 Ubicación: `neural_control/config/controller_nn_params.yaml`
 
-El archivo agrupa la configuración por nombre de nodo (`/position_control_rhonn`, `/position_control_rvfl`, `/attitude_control`, `/trajectory_setpoint_nn`). Debido a que los launchers leen directamente el archivo desde `src/neural_control/config/controller_nn_params.yaml`, **los cambios realizados en el YAML se reflejan inmediatamente en el siguiente `ros2 launch` sin necesidad de recompilar**.
+El archivo agrupa la configuración por nombre de nodo (`/position_control_rhonn`, `/position_control_rvfl`, `/attitude_control`, `/trajectory_setpoint_nn`). Los launchers cargan este archivo desde el directorio `share` del paquete (`get_package_share_directory('neural_control')`), por lo que funciona en cualquier máquina o nombre de workspace. Si compilaste con `colcon build --symlink-install`, los cambios en el YAML se aplican en el siguiente `ros2 launch` sin necesidad de recompilar.
 
 ### Parámetros de `/position_control_rhonn`
 
@@ -303,7 +305,7 @@ El archivo agrupa la configuración por nombre de nodo (`/position_control_rhonn
 | `nn.lambda_chi` | `[0.65, 0.65]` | `double[2]` | Sí | Coeficientes de filtro pasa-bajas para altitud $\chi_1$ y velocidad $\chi_2$. |
 | `nn.lambda_U` | `0.3` | `double` | No (arranque) | Coeficiente de filtro pasa-bajas para la acción de control neuronal $U_z$. |
 | `nn.u_nn_s` | `true` | `bool` | Sí | `true`: activa el empuje neuronal RHONN (con transición suave `T_u`). `false`: usa empuje PD. |
-| `nn.freeze_weights` | `false` | `bool` | Sí* | Declarado y aceptado dinámicamente (*ver [Notas técnicas](#notas-técnicas-y-consideraciones)*). |
+| `nn.freeze_weights` | `false` | `bool` | Sí | `true`: congela la actualización EKF de pesos sinápticos ($W_1, W_2$) y covarianzas ($P_1, P_2$). |
 | `T_u` | `5.0` | `double` | Sí | Duración (s) de la rampa quíntica de transición PD $\to$ RHONN. |
 | `mass_scale` | `1.0` | `double` | Sí | Factor multiplicador de masa nominal (limitado a `[0.5, 1.5]`) para pruebas de incertidumbre. |
 | `mass` | `2.0` | `double` | Sí | Masa nominal del vehículo (kg). |
@@ -364,13 +366,13 @@ Todos los parámetros de este nodo soportan actualización dinámica con validac
 | `z_nom_alt` | `-5.0` | `double` | Sí | Altitud nominal deseada en marco NED (m; negativo = hacia arriba). |
 | `a_z` | `1.0` | `double` | Sí | Amplitud de la oscilación senoidal en Z (m). |
 | `f_z` | `0.2` | `double` | Sí | Frecuencia de la oscilación senoidal en Z (Hz). |
-| `t_r` | `5.0` | `double` | No* | Tiempo de espera inicial y duración de rampa del radio XY (s). |
+| `t_r` | `5.0` | `double` | Sí (`>= 0`) | Tiempo de espera inicial y duración de rampa del radio XY (s). |
 | `t_z` | `10.0` | `double` | No (arranque) | Duración de la fase de ascenso suave hasta `z_nom_alt` (s). |
 | `yaw_enable` | `false` | `bool` | Sí | Habilita (`true`) o deshabilita (`false`) la trayectoria senoidal de Yaw con rampa suave. |
 | `psi_max_angle` | `0.5` | `double` | Sí | Amplitud máxima del ángulo de Yaw (rad). |
 | `T_psi` | `5.0` | `double` | Sí (`> 0`) | Periodo de la oscilación senoidal de Yaw (s). |
 | `T_yaw` | `5.0` | `double` | Sí (`>= 0`) | Duración de la rampa quíntica de entrada/salida del Yaw (s). |
-| `dt` (`d_t` en YAML) | `0.01` | `double` | No (arranque) | Paso de predicción (s) para las muestras futuras `position_f` (*ver [Notas técnicas](#notas-técnicas-y-consideraciones)*). |
+| `dt` | `0.01` | `double` | No (arranque) | Paso de predicción (s) para las muestras futuras `position_f`. |
 
 ---
 
@@ -379,20 +381,20 @@ Todos los parámetros de este nodo soportan actualización dinámica con validac
 ### A. Modificación desde el archivo YAML
 
 1. **Edición directa antes de lanzar**:
-   Edita `neural_control/config/controller_nn_params.yaml` y vuelve a lanzar el sistema:
+   Edita `neural_control/config/controller_nn_params.yaml` y vuelve a lanzar el sistema (si no usaste `--symlink-install`, recompila primero con `colcon build --packages-select neural_control`):
    ```bash
-   nano ~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml
+   nano src/neural_control/config/controller_nn_params.yaml
    ros2 launch neural_control rhonn_nn_control.launch.py
    ```
-   *(No requiere recompilar porque el launcher apunta directamente al archivo dentro de `src/`).*
 
 2. **Recargar un archivo YAML en un nodo ya en ejecución**:
-   Aplica todos los parámetros dinámicos definidos para un nodo desde el YAML sin detener el vuelo:
+   Aplica todos los parámetros dinámicos definidos para un nodo desde el YAML instalado sin detener el vuelo:
    ```bash
-   ros2 param load /position_control_rhonn ~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml
-   ros2 param load /position_control_rvfl ~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml
-   ros2 param load /attitude_control ~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml
-   ros2 param load /trajectory_setpoint_nn ~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml
+   YAML_PATH=$(ros2 pkg prefix neural_control)/share/neural_control/config/controller_nn_params.yaml
+   ros2 param load /position_control_rhonn "$YAML_PATH"
+   ros2 param load /position_control_rvfl "$YAML_PATH"
+   ros2 param load /attitude_control "$YAML_PATH"
+   ros2 param load /trajectory_setpoint_nn "$YAML_PATH"
    ```
 
 3. **Guardar (exportar) los parámetros ajustados en línea a un YAML**:
@@ -421,9 +423,10 @@ ros2 param get /attitude_control gains_attitude.kq
 ros2 param set /trajectory_setpoint_nn xy_move 1.0
 ros2 param set /trajectory_setpoint_nn xy_move 0.0
 
-# Cambiar radio (m) y periodo (s) del círculo
+# Cambiar radio (m), periodo (s) y tiempo de rampa (s) del círculo
 ros2 param set /trajectory_setpoint_nn circulo.Radio 2.0
 ros2 param set /trajectory_setpoint_nn Periodo 20.0
+ros2 param set /trajectory_setpoint_nn t_r 5.0
 
 # Cambiar altitud nominal (NED, negativo = subir) y oscilación en Z
 ros2 param set /trajectory_setpoint_nn z_nom_alt -6.0
@@ -443,6 +446,10 @@ ros2 param set /trajectory_setpoint_nn yaw_enable false
 # Conmutar entre control PD (false) y control neuronal RHONN (true)
 ros2 param set /position_control_rhonn nn.u_nn_s true
 ros2 param set /position_control_rhonn nn.u_nn_s false
+
+# Congelar o reanudar la adaptación de pesos del EKF en posición Z
+ros2 param set /position_control_rhonn nn.freeze_weights true
+ros2 param set /position_control_rhonn nn.freeze_weights false
 
 # Cambiar tiempo de transición suave PD -> RHONN (s)
 ros2 param set /position_control_rhonn T_u 3.0
@@ -546,8 +553,6 @@ ros2 bag record /desired_position /desired_direction /nn_debug /nn_yaw_debug /qu
 
 ## Notas técnicas y consideraciones
 
-1. **Parámetro `dt` vs `d_t` en `trajectory_setpoint_nn`**: en `trajectory_setpoint.cpp` el parámetro declarado es `dt` (valor por defecto `0.01`), mientras que en `controller_nn_params.yaml` aparece como `d_t: 0.01`. Si deseas modificar el paso de predicción desde el YAML, renombra esa clave a `dt`.
-2. **Parámetro `t_r` en `trajectory_setpoint_nn`**: se carga correctamente desde el YAML al iniciar el nodo, pero el callback de parámetros dinámicos busca el nombre `circulo.Periodo_amplitud`, por lo que `t_r` debe ajustarse desde el YAML antes de lanzar.
-3. **Parámetro `nn.freeze_weights` en `position_control_rhonn`**: a diferencia de `attitude_control` (donde `nn.freeze_weights` detiene efectivamente la actualización EKF de $W_1, W_2$ y $P_1, P_2$), en `position_control_rhonn.cpp` el parámetro se registra y actualiza en el callback pero actualmente no detiene el bloque EKF de posición Z.
-4. **Límite de neuronas en `position_control_rvfl`**: los arreglos de depuración `w`, `phi` y `activation_function` en `RVFLNeuralNetworkDebug.msg` tienen longitud fija de `20`. Dado que `n_variables = n_neurons + 1`, mantén `nn.n_neurons <= 19`.
-5. **Ruta del archivo YAML en los launchers**: los launchers resuelven `~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml`. Si clonas el repositorio en un workspace con otro nombre, actualiza esa ruta en los archivos `.launch.py` o cámbiala por `os.path.join(get_package_share_directory('neural_control'), 'config', 'controller_nn_params.yaml')`.
+1. **Límite de neuronas en `position_control_rvfl`**: los arreglos de depuración `w`, `phi` y `activation_function` en `RVFLNeuralNetworkDebug.msg` tienen longitud fija de `20`. Dado que `n_variables = n_neurons + 1`, mantén `nn.n_neurons <= 19`. Además, cambiar `nn.n_neurons` o `nn.n_inputs` requiere reiniciar el nodo.
+2. **Carga portable del YAML (`get_package_share_directory`)**: los launchers localizan `controller_nn_params.yaml` dentro del directorio instalado del paquete (`share/neural_control/config/`), evitando dependencias de rutas absolutas al clonar en otras computadoras. Compilar con `colcon build --symlink-install` permite editar el archivo directamente en `src/` sin recompilar.
+3. **Parámetros que solo se aplican al inicio**: `nn.lambda_U` en `position_control_rhonn`, `nn.n_neurons` / `nn.n_inputs` / `nn.A_dist_limit` / `nn.b_dist_limit` en `position_control_rvfl`, y `t_z` / `dt` en `trajectory_setpoint_nn` se leen únicamente al arrancar el nodo; modifícalos en el YAML antes de lanzar.

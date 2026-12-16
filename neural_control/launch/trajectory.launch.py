@@ -4,7 +4,11 @@ from launch import LaunchDescription
 from launch_ros.actions import Node
 
 def generate_launch_description():
-    config_params = os.path.expanduser('~/ws_offboard_control/src/neural_control/config/controller_nn_params.yaml')
+    config_params = os.path.join(
+        get_package_share_directory('neural_control'),
+        'config',
+        'controller_nn_params.yaml'
+    )
 
     return LaunchDescription([
         

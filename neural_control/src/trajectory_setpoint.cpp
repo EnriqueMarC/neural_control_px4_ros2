@@ -231,8 +231,14 @@ private:
                 T = param.as_double();
                 RCLCPP_INFO(this->get_logger(), "T: %.2f", T);
             }
-            else if (param.get_name() == "circulo.Periodo_amplitud")
+            else if (param.get_name() == "t_r")
             {
+                if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE || param.as_double() < 0.0)
+                {
+                    result.successful = false;
+                    result.reason = "Parameter 't_r' must be a double >= 0.";
+                    return result;
+                }
                 t_r = param.as_double();
                 RCLCPP_INFO(this->get_logger(), "t_r: %.2f", t_r);
             }

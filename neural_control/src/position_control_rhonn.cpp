@@ -753,45 +753,55 @@ private:
 
     */
 
-    // 1. Jacobianos de medición
-    H_1_k << S_chi_1, 1.0;
-    H_2_k << S_chi_2, 1.0;
+    if (!freeze_weights)
+    {
+      // 1. Jacobianos de medición
+      H_1_k << S_chi_1, 1.0;
+      H_2_k << S_chi_2, 1.0;
 
-    // 2. Covarianza de innovación
-    M_1_k = (H_1_k.transpose() * P_1_k * H_1_k)(0, 0) + R_1_k;
-    M_2_k = (H_2_k.transpose() * P_2_k * H_2_k)(0, 0) + R_2_k;
+      // 2. Covarianza de innovación
+      M_1_k = (H_1_k.transpose() * P_1_k * H_1_k)(0, 0) + R_1_k;
+      M_2_k = (H_2_k.transpose() * P_2_k * H_2_k)(0, 0) + R_2_k;
 
-    // 3. Ganancias de Kalman
-    K_1_k = (P_1_k * H_1_k) / M_1_k;
-    K_2_k = (P_2_k * H_2_k) / M_2_k;
+      // 3. Ganancias de Kalman
+      K_1_k = (P_1_k * H_1_k) / M_1_k;
+      K_2_k = (P_2_k * H_2_k) / M_2_k;
 
-    // 4. Ganancias efectivas de aprendizaje
-    L1 = eta[0] * K_1_k;
-    L2 = eta[1] * K_2_k;
+      // 4. Ganancias efectivas de aprendizaje
+      L1 = eta[0] * K_1_k;
+      L2 = eta[1] * K_2_k;
 
-    // 5. Actualización de pesos
-    W_1_kM1 = W_1_k + L1 * eps_1_k;
-    W_2_kM1 = W_2_k + L2 * eps_2_k;
+      // 5. Actualización de pesos
+      W_1_kM1 = W_1_k + L1 * eps_1_k;
+      W_2_kM1 = W_2_k + L2 * eps_2_k;
 
-    // 6. Actualización de covarianzas: forma de Joseph
+      // 6. Actualización de covarianzas: forma de Joseph
 
-    Matrix2d A1 = I - L1 * H_1_k.transpose();
-    Matrix2d A2 = I - L2 * H_2_k.transpose();
+      Matrix2d A1 = I - L1 * H_1_k.transpose();
+      Matrix2d A2 = I - L2 * H_2_k.transpose();
 
-    P_1_kM1 = A1 * P_1_k * A1.transpose() + L1 * R_1_k * L1.transpose() + Q_1_k;
+      P_1_kM1 = A1 * P_1_k * A1.transpose() + L1 * R_1_k * L1.transpose() + Q_1_k;
 
-    P_2_kM1 = A2 * P_2_k * A2.transpose() + L2 * R_2_k * L2.transpose() + Q_2_k;
+      P_2_kM1 = A2 * P_2_k * A2.transpose() + L2 * R_2_k * L2.transpose() + Q_2_k;
 
-    // 7. Corrección de simetría numérica
-    P_1_kM1 = 0.5 * (P_1_kM1 + P_1_kM1.transpose()).eval();
-    P_2_kM1 = 0.5 * (P_2_kM1 + P_2_kM1.transpose()).eval();
+      // 7. Corrección de simetría numérica
+      P_1_kM1 = 0.5 * (P_1_kM1 + P_1_kM1.transpose()).eval();
+      P_2_kM1 = 0.5 * (P_2_kM1 + P_2_kM1.transpose()).eval();
 
-    // 8. Guardar estados actualizados
-    W_1_k = W_1_kM1;
-    W_2_k = W_2_kM1;
+      // 8. Guardar estados actualizados
+      W_1_k = W_1_kM1;
+      W_2_k = W_2_kM1;
 
-    P_1_k = P_1_kM1;
-    P_2_k = P_2_kM1;
+      P_1_k = P_1_kM1;
+      P_2_k = P_2_kM1;
+    }
+    else
+    {
+      K_1_k.setZero();
+      K_2_k.setZero();
+      W_1_kM1 = W_1_k;
+      W_2_kM1 = W_2_k;
+    }
 
     // ---------------------------------------------------------------
     // Predicción de posición con las activaciones actuales.
@@ -872,9 +882,6 @@ private:
     x_2_kM1 = f_z_2_k + b_z_2 * (-g + u_cmd / m_nom);
 
     nn_debug_function();
-
-    W_1_k = W_1_kM1;
-    W_2_k = W_2_kM1;
 
     x_1_k = x_1_kM1;
     x_2_k = x_2_kM1;

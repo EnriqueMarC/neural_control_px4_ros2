@@ -15,6 +15,7 @@
 #include <limits>
 #include <cmath>
 #include <random>
+#include <stdexcept>
 
 using namespace std::chrono_literals;
 using namespace px4_msgs::msg;
@@ -48,9 +49,10 @@ public:
     this->declare_parameter<double>("nn.sigma_z", 0.0);
     this->declare_parameter<double>("nn.lambda_z", 0.1);
     this->declare_parameter<double>("nn.beta", 1.0);
-    this->declare_parameter<double>("nn.enable_compensation", 0.0);
+    this->declare_parameter<bool>("nn.enable_compensation", false);
     this->declare_parameter<double>("nn.A_dist_limit", 1.0);
     this->declare_parameter<double>("nn.b_dist_limit", 0.1);
+    this->declare_parameter<double>("T_u", 5.0);
 
     auto k_N_param = this->get_parameter("nn.k_N_vec").as_double_array();
     auto sigma_z_param = this->get_parameter("nn.sigma_z").as_double();
@@ -63,12 +65,43 @@ public:
     m_nom = this->get_parameter("mass").as_double();
     dt = this->get_parameter("nn.dt").as_double();
     g = this->get_parameter("gravity").as_double();
+    T_u = std::max(0.0, this->get_parameter("T_u").as_double());
 
-    n_neurons = this->get_parameter("nn.n_neurons").as_int();
-    n_inputs = this->get_parameter("nn.n_inputs").as_int();
+    int n_neurons_param = static_cast<int>(this->get_parameter("nn.n_neurons").as_int());
+    int n_inputs_param = static_cast<int>(this->get_parameter("nn.n_inputs").as_int());
+    if (n_neurons_param < 1)
+    {
+      RCLCPP_WARN(this->get_logger(), "nn.n_neurons (%d) debe ser >= 1. Usando 1.", n_neurons_param);
+      n_neurons_param = 1;
+    }
+    if (n_inputs_param != 2)
+    {
+      RCLCPP_WARN(this->get_logger(), "nn.n_inputs (%d) no soportado; el regresor usa 2 entradas [v_z, a_r]. Usando 2.", n_inputs_param);
+      n_inputs_param = 2;
+    }
+    if (n_neurons_param + n_inputs_param + 1 > 20)
+    {
+      RCLCPP_WARN(this->get_logger(), "n_variables (%d) > 20: RVFLNeuralNetworkDebug truncara w y phi a 20 elementos.",
+                  n_neurons_param + n_inputs_param + 1);
+    }
+    if (kp_param.size() != 3 || kv_param.size() != 3)
+    {
+      throw std::runtime_error("gains_position.kp y gains_position.kv deben tener exactamente 3 elementos.");
+    }
+    if (static_cast<int>(k_N_param.size()) < n_inputs_param)
+    {
+      throw std::runtime_error("nn.k_N_vec debe tener al menos nn.n_inputs elementos.");
+    }
+    if (max_thrust_ <= 0.0 || m_nom <= 0.0 || dt <= 0.0)
+    {
+      throw std::runtime_error("max_thrust, mass y nn.dt deben ser > 0.");
+    }
+
+    n_neurons = static_cast<uint16_t>(n_neurons_param);
+    n_inputs = static_cast<uint16_t>(n_inputs_param);
     k_s = this->get_parameter("nn.k_s").as_double();
     lambda_z = this->get_parameter("nn.lambda_z").as_double();
-    enable_compensation = this->get_parameter("nn.enable_compensation").as_double();
+    enable_compensation = this->get_parameter("nn.enable_compensation").as_bool();
     A_dist_limit = this->get_parameter("nn.A_dist_limit").as_double();
     b_dist_limit = this->get_parameter("nn.b_dist_limit").as_double();
     mge_z << 0, 0, g * m_nom;
@@ -82,9 +115,8 @@ public:
         0, 0, -kv_param[2];
 
     // ************************************************* //
-    // Inicialización de la red neuronal
-    // n_variables = n_neurons + n_inputs + 1;
-    n_variables = n_neurons + 1;
+    // Inicialización de la red neuronal (con enlaces directos x_bar_z)
+    n_variables = n_neurons + n_inputs + 1;
 
     sigma_z = VectorXd::Zero(n_variables);
     W_hat_z = VectorXd::Zero(n_variables);
@@ -146,7 +178,9 @@ public:
     RCLCPP_INFO(this->get_logger(), "mass = %.2f", m_nom);
     RCLCPP_INFO(this->get_logger(), "gravity = %.2f", g);
     RCLCPP_INFO(this->get_logger(), "max_thrust = %.2f", max_thrust_);
+    RCLCPP_INFO(this->get_logger(), "T_u = %.2f", T_u);
     RCLCPP_INFO(this->get_logger(), "u_nn_s = %s", u_nn_s ? "true" : "false");
+    RCLCPP_INFO(this->get_logger(), "enable_compensation = %s", enable_compensation ? "true" : "false");
 
     // ************************************************* //
     // QoS settings
@@ -155,10 +189,12 @@ public:
     px4_qos.best_effort();
     px4_qos.transient_local();
 
+    auto control_qos = rclcpp::QoS(1).best_effort().durability_volatile();
+
     // ************************************************* //
     // Publishers
 
-    ud_ = this->create_publisher<DesiredDirection>("desired_direction", 10);
+    ud_ = this->create_publisher<DesiredDirection>("desired_direction", control_qos);
     nn_debug_pub_ = this->create_publisher<RVFLNeuralNetworkDebug>("nn_debug", 10);
 
     // ************************************************* //
@@ -166,7 +202,7 @@ public:
 
     vehicle_local_pos_ =
         this->create_subscription<VehicleLocalPosition>(
-            "fmu/out/vehicle_local_position_v1",
+            "fmu/out/vehicle_local_position",
             px4_qos,
             std::bind(&PositionControlRvfl::vehicle_local_position_callback, this, _1));
 
@@ -206,18 +242,69 @@ private:
   rcl_interfaces::msg::SetParametersResult parameters_callback(const std::vector<rclcpp::Parameter> &params)
   {
     rcl_interfaces::msg::SetParametersResult result;
+    result.successful = true;
 
     for (const auto &param : params)
     {
-      if (param.get_name() == "nn.n_neurons" || param.get_name() == "nn.n_inputs")
+      const auto &name = param.get_name();
+      if (name == "nn.n_neurons" || name == "nn.n_inputs" ||
+          name == "nn.A_dist_limit" || name == "nn.b_dist_limit")
       {
         result.successful = false;
         result.reason =
-            "Las dimensiones de la red requieren reiniciar el nodo.";
+            "Las dimensiones y pesos fijos de la red requieren reiniciar el nodo.";
         return result;
       }
+      else if (name == "gains_position.kp" || name == "gains_position.kv")
+      {
+        if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
+            param.as_double_array().size() != 3)
+        {
+          result.successful = false;
+          result.reason = "Parameter '" + name + "' must be a double array of size 3.";
+          return result;
+        }
+      }
+      else if (name == "nn.k_N_vec")
+      {
+        if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY ||
+            static_cast<int>(param.as_double_array().size()) != n_inputs)
+        {
+          result.successful = false;
+          result.reason = "Parameter 'nn.k_N_vec' must be a double array of size nn.n_inputs.";
+          return result;
+        }
+      }
+      else if (name == "nn.dt" || name == "mass" || name == "max_thrust")
+      {
+        if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE ||
+            param.as_double() <= 0.0)
+        {
+          result.successful = false;
+          result.reason = "Parameter '" + name + "' must be a double > 0.";
+          return result;
+        }
+      }
+      else if (name == "T_u")
+      {
+        if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE ||
+            param.as_double() < 0.0)
+        {
+          result.successful = false;
+          result.reason = "Parameter 'T_u' must be a double >= 0.";
+          return result;
+        }
+      }
+      else if (name == "nn.u_nn_s" || name == "nn.enable_compensation")
+      {
+        if (param.get_type() != rclcpp::ParameterType::PARAMETER_BOOL)
+        {
+          result.successful = false;
+          result.reason = "Parameter '" + name + "' must be a bool.";
+          return result;
+        }
+      }
     }
-    result.successful = true;
 
     for (const auto &param : params)
     {
@@ -286,8 +373,11 @@ private:
       else if (param.get_name() == "nn.k_N_vec")
       {
         auto k_N_param = param.as_double_array();
-        k_N << k_N_param[0], 0,
-            0, k_N_param[1];
+        k_N.setZero();
+        for (int i = 0; i < n_inputs; i++)
+        {
+          k_N(i, i) = k_N_param[i];
+        }
 
         RCLCPP_INFO(this->get_logger(), "k_N: [%.2f, %.2f]", k_N(0, 0), k_N(1, 1));
       }
@@ -305,15 +395,21 @@ private:
       }
       else if (param.get_name() == "nn.enable_compensation")
       {
-        enable_compensation = param.as_double();
+        enable_compensation = param.as_bool();
 
-        RCLCPP_INFO(this->get_logger(), "enable_compensation = %.2f", enable_compensation);
+        RCLCPP_INFO(this->get_logger(), "enable_compensation = %s", enable_compensation ? "true" : "false");
       }
       else if (param.get_name() == "nn.beta")
       {
         beta = param.as_double();
 
         RCLCPP_INFO(this->get_logger(), "beta = %.2f", beta);
+      }
+      else if (param.get_name() == "T_u")
+      {
+        T_u = param.as_double();
+
+        RCLCPP_INFO(this->get_logger(), "T_u = %.2f", T_u);
       }
       else
       {
@@ -371,19 +467,26 @@ private:
   double s_z;
   double u_pd;
   double beta;
-  double enable_compensation{0.0};
+  bool enable_compensation{false};
   uint16_t n_neurons{5};
   uint16_t n_inputs{2};
 
   std::chrono::steady_clock::time_point last_steady_time_{};
 
-  SteadyClock::time_point last_ros_time_{};
-  SteadyClock::time_point ros_now{};
+  rclcpp::Time last_ros_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time ros_now_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time t_sw{0, 0, RCL_ROS_TIME};
+  double T_u{5.0};
+  double t_alpha{0.0};
+  double alpha{0.0};
+  bool sw_flag{false};
+  bool sw_flag_prev{false};
   bool first_measurement_{true};
 
   // Intervalos medidos en segundos
   double dt_steady_{0.0};
   double dt_ros_{0.0};
+  double dt_px4_{0.0};
 
   VectorXd phi_z;
   VectorXd S;
@@ -435,9 +538,19 @@ private:
       return;
     }
 
+    if (!msg.xy_valid || !msg.z_valid || !msg.v_xy_valid || !msg.v_z_valid)
+    {
+      return;
+    }
+
     if (msg.timestamp_sample == 0 || msg.timestamp_sample <= last_processed_sample_us)
     {
       return;
+    }
+
+    if (last_processed_sample_us != 0)
+    {
+      dt_px4_ = static_cast<double>(msg.timestamp_sample - last_processed_sample_us) * 1e-6;
     }
 
     last_processed_sample_us = msg.timestamp_sample;
@@ -447,7 +560,7 @@ private:
     // ***************************************************** //
     // Reconstrucción del estado del vehículo a partir de la información de PX4
     position_ << msg.x, msg.y, msg.z;
-    velocity_ << msg.vx, msg.vy, msg.z_deriv;
+    velocity_ << msg.vx, msg.vy, msg.vz;
     acceleration_ << msg.ax, msg.ay, msg.az;
 
     timestamp_local_position = msg.timestamp_sample;
@@ -507,6 +620,13 @@ private:
 
     ud_d = up_d + m_nom * jerk_d;
 
+    const double u_min = -0.1 * m_nom * g;
+    if (ud[2] > u_min)
+    {
+      ud[2] = u_min;
+      ud_d[2] = 0.0;
+    }
+
     // epsilon para evitar la división por cero en el cálculo de ud_hat
     eps = 0.05 * m_nom * g;
 
@@ -529,10 +649,10 @@ private:
       last_ud_hat = ud_hat;
     }
 
-    const uint64_t timestamp_sample = this->get_clock()->now().nanoseconds() / 1000;
+    const uint64_t now_us = static_cast<uint64_t>(this->get_clock()->now().nanoseconds() / 1000);
 
-    u_.timestamp = static_cast<uint64_t>(this->get_clock()->now().nanoseconds() / 1000);
-    u_.timestamp_sample = timestamp_sample;
+    u_.timestamp = now_us;
+    u_.timestamp_sample = timestamp_local_position;
 
     u_.u.x = ud_hat[0];
     u_.u.y = ud_hat[1];
@@ -554,28 +674,24 @@ private:
     // trajectory_callback_flag = false;
     // vehicle_local_position_callback_flag = false;
 
-    const auto steady_now = std::chrono::steady_clock::now();
-    ros_now = SteadyClock::now();
+    const auto steady_now = SteadyClock::now();
+    ros_now_ = this->get_clock()->now();
 
     if (first_measurement_)
     {
       last_steady_time_ = steady_now;
-      last_ros_time_ = ros_now;
+      last_ros_time_ = ros_now_;
+      dt_steady_ = dt;
+      dt_ros_ = dt;
       first_measurement_ = false;
-      return;
     }
-
-    dt_steady_ = std::chrono::duration<double>(steady_now - last_steady_time_).count();
-
-    dt_ros_ = std::chrono::duration<double>(ros_now - last_ros_time_).count();
-
-    if (dt_ros_ == 0.0)
+    else
     {
-      return;
+      dt_steady_ = std::chrono::duration<double>(steady_now - last_steady_time_).count();
+      dt_ros_ = (ros_now_ - last_ros_time_).seconds();
+      last_steady_time_ = steady_now;
+      last_ros_time_ = ros_now_;
     }
-
-    last_steady_time_ = steady_now;
-    last_ros_time_ = ros_now;
 
     // Calcula el control de posición PD base.
     desired_force_direction_and_thrust();
@@ -602,9 +718,7 @@ private:
       S[i] = std::tanh(0.5 * beta * n_arg[i]);
     }
 
-    // phi_z << x_bar_z, S, 1.0;
-
-    phi_z << S, 1.0;
+    phi_z << x_bar_z, S, 1.0;
 
     // ---------------------------------------------------------------
     // Cálculo de la salida de la red neuronal
@@ -617,19 +731,53 @@ private:
     // ---------------------------------------------------------------
     // Cálculo del control neuronal
     u_pd = m_nom * (g - a_r) + k_s * s_z;
-    u_nn = Delta_hat_z * enable_compensation;
+    u_nn = enable_compensation ? Delta_hat_z : 0.0;
 
     u_rvfl = u_pd + u_nn;
 
-    // Seleccionar el comando solicitado.
-    const double u_requested = u_nn_s ? u_rvfl : ud_norm;
+    // Transición suave (polinomio quíntico) PD -> RVFL
+    if (u_nn_s)
+    {
+      sw_flag = true;
+      if (sw_flag && !sw_flag_prev)
+      {
+        t_sw = ros_now_;
+      }
+
+      if (T_u <= 0.0)
+      {
+        alpha = 1.0;
+      }
+      else
+      {
+        t_alpha = std::max(0.0, (ros_now_ - t_sw).seconds() / T_u);
+        if (t_alpha <= 1.0)
+        {
+          alpha = 6.0 * std::pow(t_alpha, 5) - 15.0 * std::pow(t_alpha, 4) + 10.0 * std::pow(t_alpha, 3);
+        }
+        else
+        {
+          alpha = 1.0;
+        }
+      }
+    }
+    else
+    {
+      sw_flag = false;
+      alpha = 0.0;
+    }
+
+    sw_flag_prev = sw_flag;
+
+    // Seleccionar el comando solicitado con mezcla suave.
+    u_requested = alpha * u_rvfl + (1.0 - alpha) * ud_norm;
 
     // Limitar tanto el comando neuronal como el PD.
     u_cmd = std::clamp(u_requested, 0.0, max_thrust_);
 
     nn_debug_function();
 
-    const bool adaptation_enabled = u_nn_s && (enable_compensation == 1.0);
+    const bool adaptation_enabled = u_nn_s && enable_compensation;
     const bool thrust_limit = (u_rvfl < max_thrust_) && (u_rvfl > 0.0);
 
     if (adaptation_enabled && thrust_limit)
@@ -643,7 +791,7 @@ private:
     }
 
     // Normalización del thrust
-    float thrust_norm = u_cmd / max_thrust_;
+    float thrust_norm = static_cast<float>(u_cmd / max_thrust_);
     thrust_norm = std::clamp(thrust_norm, 0.0f, 1.0f);
 
     u_.t_d = -thrust_norm; // negativo porque el thrust es hacia abajo en NED
@@ -660,23 +808,36 @@ private:
     nn_debug_msg.u_rvfl = u_rvfl;
     nn_debug_msg.u_norm = ud_norm;
     nn_debug_msg.u_pd = u_pd;
-    nn_debug_msg.dt_real = dt_ros_;
+    nn_debug_msg.dt_real = (dt_px4_ > 0.0) ? dt_px4_ : dt_steady_;
+    nn_debug_msg.nn_compensation = Delta_hat_z;
     nn_debug_msg.u_nn = u_nn;
 
-    for (int i = 0; i < n_variables; i++)
+    nn_debug_msg.phi.fill(0.0);
+    nn_debug_msg.w.fill(0.0);
+    nn_debug_msg.activation_function.fill(0.0);
+
+    const int max_vars = std::min<int>(n_variables, static_cast<int>(nn_debug_msg.phi.size()));
+    const int max_neurons = std::min<int>(n_neurons, static_cast<int>(nn_debug_msg.activation_function.size()));
+
+    for (int i = 0; i < max_vars; i++)
     {
       nn_debug_msg.phi[i] = phi_z[i];
       nn_debug_msg.w[i] = W_hat_z[i];
-      if (i < n_neurons)
-      {
-        nn_debug_msg.activation_function[i] = S[i];
-      }
     }
+    for (int i = 0; i < max_neurons; i++)
+    {
+      nn_debug_msg.activation_function[i] = S[i];
+    }
+
     nn_debug_msg.x_z[0] = v_z;
     nn_debug_msg.x_z[1] = a_r;
 
     nn_debug_msg.s = s_z;
+    nn_debug_msg.e_p[0] = e_p[0];
+    nn_debug_msg.e_p[1] = e_p[1];
     nn_debug_msg.e_p[2] = e_z;
+    nn_debug_msg.e_v[0] = e_v[0];
+    nn_debug_msg.e_v[1] = e_v[1];
     nn_debug_msg.e_v[2] = e_vz;
 
     nn_debug_pub_->publish(nn_debug_msg);

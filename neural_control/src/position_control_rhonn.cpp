@@ -175,7 +175,7 @@ public:
 
     vehicle_local_pos_ =
         this->create_subscription<VehicleLocalPosition>(
-            "fmu/out/vehicle_local_position_v1",
+            "fmu/out/vehicle_local_position",
             px4_qos,
             std::bind(&PositionControlRhonn::vehicle_local_position_callback, this, _1),
             px4_options);

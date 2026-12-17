@@ -61,18 +61,13 @@ public:
                 "desired_position",
                 1);
 
-        trajectory_setpoint_timer =
-            this->create_wall_timer(
-                10ms,
-                std::bind(&TrajectorySp::trajectory_setpoint_callback, this));
-
         auto px4_qos = rclcpp::QoS(rclcpp::QoSInitialization(RMW_QOS_POLICY_HISTORY_KEEP_LAST, 1));
         px4_qos.best_effort();
         px4_qos.transient_local();
 
         vehicle_local_pos_ =
             this->create_subscription<VehicleLocalPosition>(
-                "fmu/out/vehicle_local_position_v1",
+                "fmu/out/vehicle_local_position",
                 px4_qos,
                 std::bind(&TrajectorySp::vehicle_local_position_callback, this, _1));
 
@@ -146,7 +141,7 @@ private:
     double a_ddot{0.0};
     double a_dddot{0.0};
 
-    bool vlp_flag{true};
+    bool vlp_flag{false};
     bool offset_initialized{false};
 
     double t_z_{0.0};
@@ -257,15 +252,18 @@ private:
 
     void vehicle_local_position_callback(const VehicleLocalPosition &msg)
     {
-
-        if (msg.xy_valid && msg.z_valid)
-        {
-            vlp_flag = true;
-        }
-        else
+        if (!msg.xy_valid || !msg.z_valid)
         {
             vlp_flag = false;
+            return;
         }
+
+        if (msg.timestamp_sample == 0)
+        {
+            return;
+        }
+
+        vlp_flag = true;
 
         if (!offset_initialized)
         {
@@ -276,23 +274,14 @@ private:
             offset_initialized = true;
             RCLCPP_INFO(this->get_logger(), "heading_offset: %.2f", heading_offset);
         }
+
+        publish_trajectory(msg.timestamp_sample);
     }
 
-    void trajectory_setpoint_callback()
+    void publish_trajectory(const uint64_t now_us)
     {
-
-        const int64_t now_ns = this->get_clock()->now().nanoseconds();
-
-        // Esperar un tiempo válido.
-        if (now_ns <= 0)
-        {
-            return;
-        }
-
-        const uint64_t now_us = static_cast<uint64_t>(now_ns / 1000);
-
-        // Anclar el inicio al primer instante válido recibido.
-        if (!trajectory_time_initialized && vlp_flag)
+        // Anclar el inicio al primer instante válido recibido de PX4.
+        if (!trajectory_time_initialized)
         {
             t_i = now_us;
             last_trajectory_time_us = now_us;
@@ -304,7 +293,7 @@ private:
         }
         else
         {
-            // No publicar repetidamente si el reloj no ha avanzado.
+            // No publicar repetidamente si el timestamp de muestra no ha avanzado.
             if (now_us == last_trajectory_time_us)
             {
                 return;
@@ -365,19 +354,23 @@ private:
             t_z_ = t - t_r;
             t_z_P1 = t_z_ + dt;
             t_z_P2 = t_z_ + 2.0 * dt;
-            trajectory_.position[2] = z_nom_alt * (6 * pow(t_z_ / t_z, 5) - 15 * pow(t_z_ / t_z, 4) + 10 * pow(t_z_ / t_z, 3));
-            trajectory_.position_f[0] = z_nom_alt * (6 * pow(t_z_P1 / t_z, 5) - 15 * pow(t_z_P1 / t_z, 4) + 10 * pow(t_z_P1 / t_z, 3));
-            trajectory_.position_f[1] = z_nom_alt * (6 * pow(t_z_P2 / t_z, 5) - 15 * pow(t_z_P2 / t_z, 4) + 10 * pow(t_z_P2 / t_z, 3));
 
-            if (t >= (t_r + t_z + 2.0 * dt))
-            {
-                trajectory_.position_f[1] = z_nom_alt;
-                trajectory_.position_f[0] = z_nom_alt;
-            }
-            else if (t >= (t_r + t_z + dt))
-            {
-                trajectory_.position_f[0] = z_nom_alt;
-            }
+            const double u_z = std::clamp(t_z_ / t_z, 0.0, 1.0);
+            const double u_z2 = u_z * u_z;
+            const double u_z3 = u_z2 * u_z;
+            const double u_z4 = u_z3 * u_z;
+            const double u_z5 = u_z4 * u_z;
+
+            const double u_p1 = std::clamp(t_z_P1 / t_z, 0.0, 1.0);
+            const double u_p2 = std::clamp(t_z_P2 / t_z, 0.0, 1.0);
+
+            trajectory_.position[2] = z_nom_alt * (6.0 * u_z5 - 15.0 * u_z4 + 10.0 * u_z3);
+            trajectory_.velocity[2] = (z_nom_alt / t_z) * (30.0 * u_z4 - 60.0 * u_z3 + 30.0 * u_z2);
+            trajectory_.acceleration[2] = (z_nom_alt / (t_z * t_z)) * (120.0 * u_z3 - 180.0 * u_z2 + 60.0 * u_z);
+            trajectory_.jerk[2] = (z_nom_alt / (t_z * t_z * t_z)) * (360.0 * u_z2 - 360.0 * u_z + 60.0);
+
+            trajectory_.position_f[0] = z_nom_alt * (6.0 * pow(u_p1, 5) - 15.0 * pow(u_p1, 4) + 10.0 * pow(u_p1, 3));
+            trajectory_.position_f[1] = z_nom_alt * (6.0 * pow(u_p2, 5) - 15.0 * pow(u_p2, 4) + 10.0 * pow(u_p2, 3));
         }
         else
         {
@@ -583,7 +576,6 @@ private:
     }
 
     rclcpp::Publisher<ExtendedTrajectorySetpoint>::SharedPtr trajectory_setpoint_;
-    rclcpp::TimerBase::SharedPtr trajectory_setpoint_timer;
 };
 
 int main(int argc, char *argv[])

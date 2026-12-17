@@ -156,10 +156,12 @@ public:
         px4_qos.best_effort();
         px4_qos.transient_local();
 
+        auto control_qos = rclcpp::QoS(1).best_effort().durability_volatile();
+
         desired_direction_ =
             this->create_subscription<DesiredDirection>(
                 "desired_direction",
-                10,
+                control_qos,
                 std::bind(&AttitudeControl::desired_direction_callback, this, _1));
 
         vehicle_odometry_ =
@@ -309,8 +311,8 @@ private:
     void set_inertia_matrix(const std::vector<double> &inertia_param)
     {
         J = Vector3d(inertia_param[0],
-                            inertia_param[1],
-                            inertia_param[2])
+                     inertia_param[1],
+                     inertia_param[2])
                 .asDiagonal();
     }
 
@@ -320,7 +322,8 @@ private:
         rcl_interfaces::msg::SetParametersResult result;
         result.successful = true;
 
-        auto validate_vec3 = [&result](const rclcpp::Parameter &param, bool require_positive = false) -> bool {
+        auto validate_vec3 = [&result](const rclcpp::Parameter &param, bool require_positive = false) -> bool
+        {
             if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
             {
                 result.successful = false;
@@ -345,7 +348,8 @@ private:
 
         auto validate_vec2 = [&result](const rclcpp::Parameter &param,
                                        bool require_nonnegative = false,
-                                       bool require_filter_range = false) -> bool {
+                                       bool require_filter_range = false) -> bool
+        {
             if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
             {
                 result.successful = false;
@@ -378,7 +382,8 @@ private:
         auto validate_double = [&result](const rclcpp::Parameter &param,
                                          bool require_positive = false,
                                          bool require_nonnegative = false,
-                                         bool require_nonzero = false) -> bool {
+                                         bool require_nonzero = false) -> bool
+        {
             if (param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE)
             {
                 result.successful = false;
@@ -845,8 +850,6 @@ private:
         tau_->publish(tau);
         thrust_->publish(thrust);
     }
-
-    
 
     static double wrap_pi(double angle)
     {

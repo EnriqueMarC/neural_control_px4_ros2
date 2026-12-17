@@ -174,16 +174,16 @@ Alternativa al controlador RHONN para el lazo de posición. Mantiene el mismo co
 1. **Arquitectura RVFL**:
    - Entradas de red (`nn.n_inputs = 2`): $x_z = [v_z,\; a_r]^T$, donde $a_r = a_{d,z} - \lambda_z e_{v_z}$, escaladas por la matriz diagonal `nn.k_N_vec`.
    - Capa oculta con `nn.n_neurons` neuronas cuyos pesos `D_N` (semilla fija `42`, rango `[-A_dist_limit, A_dist_limit]`) y sesgos `b` (semilla fija `43`, rango `[-b_dist_limit, b_dist_limit]`) permanecen fijos tras el arranque.
-   - Activación: $S_i = \tanh(0.5\,\beta\,(D_N \bar{x}_z + b)_i)$ y vector regresor $\phi_z = [S^T,\; 1.0]^T$ de dimensión `n_neurons + 1`.
+   - Activación: $S_i = \tanh(0.5\,\beta\,(D_N \bar{x}_z + b)_i)$ y vector regresor con enlaces directos $\phi_z = [\bar{x}_z^T,\; S^T,\; 1.0]^T$ de dimensión `n_neurons + n_inputs + 1`.
 2. **Ley de control y compensación**:
    - Superficie de error filtrado: $s_z = e_{v_z} + \lambda_z e_z$.
    - Empuje base + compensación neuronal:
      $$u_{\text{pd}} = m (g - a_r) + k_s s_z, \qquad u_{\text{nn}} = \hat{\Delta}_z \cdot \text{enable\_compensation}, \qquad u_{\text{rvfl}} = u_{\text{pd}} + u_{\text{nn}}$$
    - Selecciona `u_rvfl` cuando `nn.u_nn_s == true` o `ud_norm` (PD base) cuando `nn.u_nn_s == false`, saturado a $[0, \text{max\_thrust}]$.
 3. **Adaptación en línea con anti-windup**:
-   - Solo actualiza pesos cuando `u_nn_s == true`, `enable_compensation == 1.0` y el empuje no está saturado (`0 < u_rvfl < max_thrust`):
+   - Solo actualiza pesos cuando `u_nn_s == true`, `enable_compensation == true` y el empuje no está saturado (`0 < u_rvfl < max_thrust`):
      $$\hat{W}_z \leftarrow \hat{W}_z + \Delta t \, (\sigma_z \odot \phi_z) \, s_z$$
-   - Si la adaptación se desactiva (`u_nn_s == false` o `enable_compensation != 1.0`), reinicia $\hat{W}_z = 0$.
+   - Si la adaptación se desactiva (`u_nn_s == false` o `enable_compensation == false`), reinicia $\hat{W}_z = 0$.
 
 #### Tópicos
 | Dirección | Tópico | Tipo |
@@ -318,7 +318,7 @@ El archivo agrupa la configuración por nombre de nodo (`/position_control_rhonn
 | :--- | :--- | :--- | :---: | :--- |
 | `gains_position.kp` | `[14.0, 14.0, 10.0]` | `double[3]` | Sí | Ganancias proporcionales de posición $[k_{px}, k_{py}, k_{pz}]$. |
 | `gains_position.kv` | `[2.0, 2.0, 6.0]` | `double[3]` | Sí | Ganancias derivativas de velocidad $[k_{vx}, k_{vy}, k_{vz}]$. |
-| `nn.n_neurons` | `10` | `int` | No (rechazado) | Número de neuronas ocultas de la RVFL (requiere reiniciar el nodo; máx. recomendado `19`). |
+| `nn.n_neurons` | `10` | `int` | No (rechazado) | Número de neuronas ocultas de la RVFL (requiere reiniciar el nodo; máx. recomendado `17` con enlaces directos). |
 | `nn.n_inputs` | `2` | `int` | No (rechazado) | Dimensión del vector de entrada $x_z = [v_z, a_r]^T$ (requiere reiniciar el nodo). |
 | `nn.A_dist_limit` | `1.0` | `double` | No (arranque) | Límite $\pm A$ de distribución uniforme para pesos ocultos fijos $D_N$. |
 | `nn.b_dist_limit` | `0.1` | `double` | No (arranque) | Límite $\pm b$ de distribución uniforme para sesgos ocultos fijos $b$. |
@@ -328,8 +328,9 @@ El archivo agrupa la configuración por nombre de nodo (`/position_control_rhonn
 | `nn.k_s` | `4.0` | `double` | Sí | Ganancia proporcional sobre la superficie de error $s_z$. |
 | `nn.sigma_z` | `1.2` | `double` | Sí | Tasa de aprendizaje $\sigma_z$ para la actualización de pesos $\hat{W}_z$. |
 | `nn.dt` | `0.005` | `double` | Sí | Paso de integración (s) de la ley de adaptación de pesos. |
-| `nn.u_nn_s` | `true` | `bool` | Sí | `true`: selecciona el controlador RVFL (`u_rvfl`). `false`: usa empuje PD (`ud_norm`). |
-| `nn.enable_compensation` | `1.0` | `double` | Sí | Habilita la compensación neuronal (`1.0` = activa y adapta pesos; `0.0` = solo `u_pd` y reinicia pesos). |
+| `nn.u_nn_s` | `false` | `bool` | Sí | `true`: selecciona el controlador RVFL (`u_rvfl`) con rampa suave `T_u`. `false`: usa empuje PD (`ud_norm`). |
+| `nn.enable_compensation` | `false` | `bool` | Sí | Habilita la compensación neuronal (`true` = activa y adapta pesos; `false` = solo `u_pd` y reinicia pesos). |
+| `T_u` | `5.0` | `double` | Sí | Duración (s) de la rampa quíntica de transición PD $\to$ RVFL. |
 | `mass` | `2.0` | `double` | Sí | Masa nominal del vehículo (kg). |
 | `gravity` | `9.81` | `double` | Sí | Gravedad ($m/s^2$). |
 | `max_thrust` | `41.7906` | `double` | Sí | Empuje máximo total del vehículo (N). |
@@ -480,9 +481,9 @@ ros2 param set /position_control_rhonn nn.b_z_2 0.01
 ros2 param set /position_control_rvfl nn.u_nn_s true
 ros2 param set /position_control_rvfl nn.u_nn_s false
 
-# Activar (1.0) o desactivar (0.0) la compensación neuronal y adaptación de pesos
-ros2 param set /position_control_rvfl nn.enable_compensation 1.0
-ros2 param set /position_control_rvfl nn.enable_compensation 0.0
+# Activar (true) o desactivar (false) la compensación neuronal y adaptación de pesos
+ros2 param set /position_control_rvfl nn.enable_compensation true
+ros2 param set /position_control_rvfl nn.enable_compensation false
 
 # Sintonizar parámetros de la RVFL en línea
 ros2 param set /position_control_rvfl nn.sigma_z 1.5
@@ -553,6 +554,6 @@ ros2 bag record /desired_position /desired_direction /nn_debug /nn_yaw_debug /qu
 
 ## Notas técnicas y consideraciones
 
-1. **Límite de neuronas en `position_control_rvfl`**: los arreglos de depuración `w`, `phi` y `activation_function` en `RVFLNeuralNetworkDebug.msg` tienen longitud fija de `20`. Dado que `n_variables = n_neurons + 1`, mantén `nn.n_neurons <= 19`. Además, cambiar `nn.n_neurons` o `nn.n_inputs` requiere reiniciar el nodo.
+1. **Límite de neuronas en `position_control_rvfl`**: los arreglos de depuración `w`, `phi` y `activation_function` en `RVFLNeuralNetworkDebug.msg` tienen longitud fija de `20`. Dado que con enlaces directos `n_variables = n_neurons + n_inputs + 1`, mantén `nn.n_neurons <= 17` si deseas ver todos los pesos en `/nn_debug`. Además, cambiar `nn.n_neurons` o `nn.n_inputs` requiere reiniciar el nodo.
 2. **Carga portable del YAML (`get_package_share_directory`)**: los launchers localizan `controller_nn_params.yaml` dentro del directorio instalado del paquete (`share/neural_control/config/`), evitando dependencias de rutas absolutas al clonar en otras computadoras. Compilar con `colcon build --symlink-install` permite editar el archivo directamente en `src/` sin recompilar.
 3. **Parámetros que solo se aplican al inicio**: `nn.lambda_U` en `position_control_rhonn`, `nn.n_neurons` / `nn.n_inputs` / `nn.A_dist_limit` / `nn.b_dist_limit` en `position_control_rvfl`, y `t_z` / `dt` en `trajectory_setpoint_nn` se leen únicamente al arrancar el nodo; modifícalos en el YAML antes de lanzar.

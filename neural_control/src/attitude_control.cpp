@@ -56,6 +56,8 @@ public:
             "inertia",
             {0.0216666667, 0.0216666667, 0.0400000000});
 
+        this->declare_parameter<double>("inertia_psi_scale", 1.0);
+
         this->declare_parameter<std::vector<double>>("nn.P_1", {10.0, 10.0});
         this->declare_parameter<std::vector<double>>("nn.P_2", {10.0, 10.0});
         this->declare_parameter<std::vector<double>>("nn.Q_1", {2.5e-5, 2.5e-5});
@@ -76,6 +78,7 @@ public:
         auto ko_param = this->get_parameter("gains_attitude.ko").as_double_array();
         auto max_torque_ = this->get_parameter("max_torque").as_double_array();
         auto inertia_param = this->get_parameter("inertia").as_double_array();
+        inertia_psi_scale = clamp_inertia_psi_scale(this->get_parameter("inertia_psi_scale").as_double());
 
         auto P_1_param = this->get_parameter("nn.P_1").as_double_array();
         auto P_2_param = this->get_parameter("nn.P_2").as_double_array();
@@ -138,9 +141,11 @@ public:
         RCLCPP_INFO(this->get_logger(), "Max torque: [%.2f, %.2f, %.2f]", max_torque(0),
                     max_torque(1),
                     max_torque(2));
-        RCLCPP_INFO(this->get_logger(), "Inertia J: [%.6f, %.6f, %.6f]", J(0, 0),
+        RCLCPP_INFO(this->get_logger(), "Inertia J: [%.6f, %.6f, %.6f] (inertia_psi_scale: %.4f)",
+                    J(0, 0),
                     J(1, 1),
-                    J(2, 2));
+                    J(2, 2),
+                    inertia_psi_scale);
         RCLCPP_INFO(this->get_logger(), "Yaw RHONN P_1: [%.2f, %.2f], P_2: [%.2f, %.2f]",
                     P_1_k(0, 0), P_1_k(1, 1), P_2_k(0, 0), P_2_k(1, 1));
         RCLCPP_INFO(this->get_logger(), "Yaw RHONN Q_1: [%.8f, %.8f], Q_2: [%.8f, %.8f]",
@@ -212,9 +217,14 @@ public:
     }
 
 private:
+    static constexpr double kMinInertiaPsiScale = 0.4;
+    static constexpr double kMaxInertiaPsiScale = 2.5;
+
     Matrix3d K_q;
     Matrix3d K_o;
     Matrix3d J;
+    Vector3d inertia_nom_{0.0216666667, 0.0216666667, 0.0400000000};
+    double inertia_psi_scale{1.0};
     Vector3d max_torque;
     DesiredDirection ud_hat;
     VehicleThrustSetpoint thrust{};
@@ -308,12 +318,39 @@ private:
     const uint64_t timestamp{static_cast<uint64_t>(this->get_clock()->now().nanoseconds() / 1000)};
     rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_callback_handle_;
 
+    double clamp_inertia_psi_scale(double scale)
+    {
+        if (scale < kMinInertiaPsiScale)
+        {
+            RCLCPP_WARN(this->get_logger(),
+                        "inertia_psi_scale is too low (%.4f), setting to %.2f",
+                        scale, kMinInertiaPsiScale);
+            return kMinInertiaPsiScale;
+        }
+        if (scale > kMaxInertiaPsiScale)
+        {
+            RCLCPP_WARN(this->get_logger(),
+                        "inertia_psi_scale is too high (%.4f), setting to %.2f",
+                        scale, kMaxInertiaPsiScale);
+            return kMaxInertiaPsiScale;
+        }
+        return scale;
+    }
+
+    void apply_inertia_scaling()
+    {
+        J = Vector3d(inertia_nom_(0),
+                     inertia_nom_(1),
+                     inertia_psi_scale * inertia_nom_(2))
+                .asDiagonal();
+    }
+
     void set_inertia_matrix(const std::vector<double> &inertia_param)
     {
-        J = Vector3d(inertia_param[0],
-                     inertia_param[1],
-                     inertia_param[2])
-                .asDiagonal();
+        inertia_nom_ << inertia_param[0],
+            inertia_param[1],
+            inertia_param[2];
+        apply_inertia_scaling();
     }
 
     // Actualización de parámetros dinámicos
@@ -391,6 +428,12 @@ private:
                 return false;
             }
             const double val = param.as_double();
+            if (!std::isfinite(val))
+            {
+                result.successful = false;
+                result.reason = "Parameter '" + param.get_name() + "' must be finite.";
+                return false;
+            }
             if (require_positive && val <= 0.0)
             {
                 result.successful = false;
@@ -472,6 +515,13 @@ private:
                     return result;
                 }
             }
+            else if (name == "inertia_psi_scale")
+            {
+                if (!validate_double(param))
+                {
+                    return result;
+                }
+            }
             else if (name == "nn.u_nn_s" || name == "nn.freeze_weights")
             {
                 if (param.get_type() != rclcpp::ParameterType::PARAMETER_BOOL)
@@ -519,7 +569,16 @@ private:
             {
                 set_inertia_matrix(param.as_double_array());
 
-                RCLCPP_INFO(this->get_logger(), "inertia = [%.6f, %.6f, %.6f]", J(0, 0), J(1, 1), J(2, 2));
+                RCLCPP_INFO(this->get_logger(), "inertia = [%.6f, %.6f, %.6f] (inertia_psi_scale = %.4f)",
+                            J(0, 0), J(1, 1), J(2, 2), inertia_psi_scale);
+            }
+            else if (param.get_name() == "inertia_psi_scale")
+            {
+                inertia_psi_scale = clamp_inertia_psi_scale(param.as_double());
+                apply_inertia_scaling();
+
+                RCLCPP_INFO(this->get_logger(), "inertia_psi_scale = %.4f (J_zz = %.6f)",
+                            inertia_psi_scale, J(2, 2));
             }
             else if (param.get_name() == "nn.u_nn_s")
             {

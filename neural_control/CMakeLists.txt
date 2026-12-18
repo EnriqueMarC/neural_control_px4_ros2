@@ -48,6 +48,11 @@ install(TARGETS
   attitude_control
   DESTINATION lib/${PROJECT_NAME})
 
+install(PROGRAMS
+  scripts/control_gui.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 install(
   DIRECTORY config
   launch

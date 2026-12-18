@@ -19,9 +19,10 @@ Paquete de control offboard neuronal en **ROS 2 (C++)** para vehículos aéreos 
    - [Control de actitud y Yaw RHONN (`attitude_control`)](#4-control-de-actitud-y-yaw-rhonn-attitude_control)
 5. [Launchers (`rhonn` y `rvfl`)](#launchers-rhonn-y-rvfl)
 6. [Archivo de configuración YAML (`controller_nn_params.yaml`)](#archivo-de-configuración-yaml-controller_nn_paramsyaml)
-7. [Comandos para modificar parámetros (en línea y desde YAML)](#comandos-para-modificar-parámetros-en-línea-y-desde-yaml)
-8. [Monitoreo y depuración](#monitoreo-y-depuración)
-9. [Notas técnicas y consideraciones](#notas-técnicas-y-consideraciones)
+7. [Interfaz gráfica de control (`control_gui.py`)](#interfaz-gráfica-de-control-control_guipy)
+8. [Comandos para modificar parámetros (en línea y desde YAML)](#comandos-para-modificar-parámetros-en-línea-y-desde-yaml)
+9. [Monitoreo y depuración](#monitoreo-y-depuración)
+10. [Notas técnicas y consideraciones](#notas-técnicas-y-consideraciones)
 
 ---
 
@@ -63,6 +64,8 @@ flowchart LR
     │   ├── rhonn_nn_control.launch.py      # Launcher completo con control de posición RHONN
     │   ├── rvfl_nn_control.launch.py       # Launcher completo con control de posición RVFL
     │   └── trajectory.launch.py            # Launcher individual del nodo de trayectoria
+    ├── scripts/
+    │   └── control_gui.py                  # Interfaz gráfica PyQt5 para control y perturbaciones en línea
     └── src/
         ├── trajectory_setpoint.cpp         # Ejecutable: trajectory_setpoint_nn
         ├── position_control_rhonn.cpp      # Ejecutable: position_control_rhonn
@@ -79,6 +82,7 @@ flowchart LR
 - `px4_msgs` (en el workspace)
 - `control_interfaces` (incluido en este repositorio)
 - `rclcpp`, `std_msgs`, `geometry_msgs`, `Eigen3`
+- `rclpy`, `rcl_interfaces` y `PyQt5` (`sudo apt install python3-pyqt5`) para la interfaz gráfica `control_gui.py`
 - Agente **Micro XRCE-DDS** y **PX4 SITL / Hardware** comunicando los tópicos `/fmu/out/*` y `/fmu/in/*`
 
 ### Compilación
@@ -217,7 +221,9 @@ Cierra el lazo interno de actitud a la frecuencia de `/fmu/out/vehicle_odometry`
 4. **Control neuronal RHONN + EKF para el eje Yaw ($\tau_z$)**:
    - Realiza *unwrapping* continuo de $\psi$ y $\psi_d$ para evitar discontinuidades en $\pm\pi$, filtra los estados con `nn.lambda_chi`, actualiza pesos con EKF (forma de Joseph) cuando `nn.freeze_weights == false`, y calcula $\tau_{\text{nn,yaw}} = J_{zz} U_\psi + (\Omega \times J\Omega)_z$.
    - Permite transición quíntica suave (`T_u`) entre $\tau_{\text{pd,yaw}}$ y $\tau_{\text{nn,yaw}}$ mediante `nn.u_nn_s`.
-5. **Normalización y publicación**:
+5. **Escalado dinámico de inercia en Yaw ($\psi$)**:
+   - El parámetro `inertia_psi_scale` (restringido automáticamente a $[0.4, 2.5]$) permite escalar en línea el momento de inercia nominal en Yaw utilizado por la ley de control ($J_{zz} = \text{inertia\_psi\_scale} \cdot I_{zz,\text{nom}}$) para evaluar robustez ante perturbaciones virtuales e incertidumbre paramétrica.
+6. **Normalización y publicación**:
    - Divide cada componente de $\tau_{\text{control}}$ entre `max_torque` y satura en $[-1, 1]$ antes de publicar en `fmu/in/vehicle_torque_setpoint` junto con el empuje en `fmu/in/vehicle_thrust_setpoint`.
 
 #### Tópicos
@@ -345,6 +351,7 @@ Todos los parámetros de este nodo soportan actualización dinámica con validac
 | `gains_attitude.ko` | `[10.0, 10.0, 5.0]` | `double[3]` | Sí | Ganancias derivativas de velocidad angular $[k_{\omega x}, k_{\omega y}, k_{\omega z}]$. |
 | `max_torque` | `[3.8656, 3.3477, 1.2537]` | `double[3]` | Sí (`> 0`) | Pares máximos del vehículo (N·m) en `[roll, pitch, yaw]` para normalización. |
 | `inertia` | `[0.0216666667, 0.0216666667, 0.04]` | `double[3]` | Sí (`> 0`) | Diagonal de la matriz de inercia $J = \text{diag}(I_{xx}, I_{yy}, I_{zz})$ ($kg\cdot m^2$). |
+| `inertia_psi_scale` | `1.0` | `double` | Sí | Factor multiplicador de inercia nominal en Yaw $I_{zz}$ (limitado automáticamente a `[0.4, 2.5]`) para pruebas de perturbaciones virtuales. |
 | `nn.P_1` / `nn.P_2` | `[10.0, 10.0]` | `double[2]` | Sí (`>= 0`) | Diagonales de covarianza inicial del EKF para Yaw ($\psi$ y $\omega_z$). |
 | `nn.Q_1` / `nn.Q_2` | `[2.5e-5, 2.5e-5]` / `[5.0e-6, 5.0e-6]` | `double[2]` | Sí (`>= 0`) | Diagonales de covarianza de proceso $Q_1, Q_2$ para Yaw. |
 | `nn.R_1` / `nn.R_2` | `2.5e-4` / `5.0e-4` | `double` | Sí (`> 0`) | Varianzas de medición $R_1, R_2$ del EKF para Yaw. |
@@ -374,6 +381,86 @@ Todos los parámetros de este nodo soportan actualización dinámica con validac
 | `T_psi` | `5.0` | `double` | Sí (`> 0`) | Periodo de la oscilación senoidal de Yaw (s). |
 | `T_yaw` | `5.0` | `double` | Sí (`>= 0`) | Duración de la rampa quíntica de entrada/salida del Yaw (s). |
 | `dt` | `0.01` | `double` | No (arranque) | Paso de predicción (s) para las muestras futuras `position_f`. |
+
+---
+
+## Interfaz gráfica de control (`control_gui.py`)
+
+Archivo fuente: `neural_control/scripts/control_gui.py`  
+Nodo ROS 2 creado al iniciar: `/neural_control_gui`
+
+La interfaz gráfica (desarrollada en **PyQt5** + `rclpy`) permite operar y supervisar los experimentos en tiempo real mediante clientes asíncronos de servicios de parámetros (`get_parameters` y `set_parameters`), evitando escribir comandos `ros2 param set` manualmente durante el vuelo.
+
+### Requisitos y ejecución
+
+Asegúrate de tener `PyQt5` instalado en el sistema (`sudo apt install python3-pyqt5`) y el workspace compilado y cargado en tu terminal. Puedes abrir la interfaz antes o después de lanzar los nodos de control:
+
+```bash
+# Opción 1: ejecutar como nodo instalado del paquete ROS 2 (recomendado)
+source ~/ws_offboard_control/install/setup.bash
+ros2 run neural_control control_gui.py
+
+# Opción 2: ejecución directa del script desde la raíz del workspace
+cd ~/ws_offboard_control
+./src/neural_control/scripts/control_gui.py
+```
+
+### Descripción y uso de los paneles
+
+La ventana se divide en cinco secciones principales:
+
+#### 1. Barra superior de estado y sincronización
+- **Indicadores de conexión en vivo**: consulta cada `1 s` el grafo de ROS 2 y muestra en verde (**activo**) o rojo (**desconectado**) el estado de los tres nodos del esquema:
+  - **Posición**: detecta automáticamente si está corriendo `/position_control_rhonn` o `/position_control_rvfl`.
+  - **Actitud**: `/attitude_control`.
+  - **Trayectoria**: `/trajectory_setpoint_nn` (o `/trajectory_setpoint`).
+- **Selector `Nodo Z:`**: permite elegir manualmente a qué controlador de altura apuntar (`/position_control_rhonn` o `/position_control_rvfl`). Si solo uno de los dos está en ejecución, la GUI lo selecciona automáticamente.
+- **Sincronización automática y botón `Sincronizar estado`**: en cuanto un nodo aparece activo, la interfaz lee sus parámetros actuales (incluyendo la masa base `mass` y la inercia `inertia[2]`) para reflejar el estado real en pantalla. Si modificas algún parámetro externamente por terminal, pulsa **`Sincronizar estado`** para refrescar todos los controles.
+
+#### 2. Panel 1 — Conmutación de Ley de Control (`Base PD ↔ Neuronal`)
+Permite alternar en vuelo entre el controlador nominal y el neuronal tanto en altura como en guiñada:
+- **Control de Altura ($Z$)**:
+  - Usa el *switch* deslizante o los botones **`Base PD`** / **`Neuronal`** para cambiar entre **`MODO: BASE (PD)`** y **`MODO: NEURONAL`**.
+  - Con `/position_control_rhonn`: actualiza `nn.u_nn_s` (`true` inicia la rampa quíntica `T_u` hacia RHONN; `false` vuelve a PD).
+  - Con `/position_control_rvfl`: actualiza simultáneamente `nn.u_nn_s` y `nn.enable_compensation`.
+  - **Casilla `Congelar pesos EKF`**: activa o desactiva `nn.freeze_weights` en `/position_control_rhonn` para pausar o reanudar el aprendizaje en línea del EKF (se deshabilita automáticamente cuando el nodo seleccionado es RVFL).
+- **Control de Actitud en Yaw ($\psi$)**:
+  - Conmuta `/attitude_control` (`nn.u_nn_s`) entre **`MODO: BASE (PD)`** y **`MODO: NEURONAL`** mediante su *switch* o los botones **`Base PD`** / **`Neuronal`**.
+  - **Casilla `Congelar pesos EKF`**: controla `nn.freeze_weights` en `/attitude_control` para congelar o reactivar la adaptación de pesos del EKF en Yaw.
+- Si un nodo no está disponible o rechaza el cambio, el control visual vuelve automáticamente a su estado previo y muestra una alerta en el registro inferior.
+
+#### 3. Panel 2 — Perturbaciones Virtuales en Ley de Control (Masa e Inercia en $\psi$)
+Permite inyectar incertidumbre paramétrica controlada en la ley de control para evaluar robustez y adaptación:
+- **Escala de Masa (`mass_scale`, rango `[0.50 – 1.50]`)**:
+  - Mueve el *slider* o ajusta el selector numérico (`spinbox`, pasos de `0.05×`); la etiqueta superior derecha muestra en todo momento la masa nominal efectiva en unidades físicas: `m_nom = mass × mass_scale` (por ejemplo, `m_nom = 2.500 kg (125%)`).
+  - Pulsa **`Aplicar Masa`** para enviar el valor configurado al nodo de posición (`mass_scale` en RHONN, o `mass` escalada en RVFL).
+  - **Botón `Nominal (1.0)` y `Escalones rápidos` (`0.50×`, `0.75×`, `1.00×`, `1.25×`, `1.50×`)**: aplican y envían el escalón inmediatamente con un solo clic, sin necesidad de pulsar `Aplicar Masa`.
+- **Escala de Inercia en $\psi$ (`inertia_psi_scale`, rango `[0.40 – 2.50]`)**:
+  - Ajusta el *slider* o *spinbox* observando el momento de inercia efectivo `J_zz = I_zz × inertia_psi_scale` en `kg·m²` y porcentaje (por ejemplo, `J_zz = 0.06000 kg·m² (150%)`).
+  - Pulsa **`Aplicar Inercia ψ`** para enviar `inertia_psi_scale` a `/attitude_control`.
+  - **Botón `Nominal (1.0)` y `Escalones rápidos` (`0.40×`, `0.65×`, `1.00×`, `1.50×`, `2.00×`, `2.50×`)**: envían el cambio instantáneamente con un clic.
+
+#### 4. Panel 3 — Trayectoria Senoidal en Yaw ($\psi_d$)
+Gestiona la referencia de guiñada generada por `/trajectory_setpoint_nn`:
+- **Ajuste de parámetros**:
+  - **Amplitud máx. (`psi_max_angle`)**: rango `[0.000, π] rad`, mostrando debajo su conversión automática a grados (`≈ 28.6°`).
+  - **Periodo senoidal (`T_psi`)**: rango `[0.50, 120.00] s`, mostrando debajo la frecuencia equivalente (`f = 0.200 Hz`).
+  - **Tiempo de rampa suave (`T_yaw`)**: rango `[0.00, 60.00] s`, duración de la transición quíntica de entrada y salida.
+  - Pulsa **`Enviar Parámetros de Yaw`** para actualizar estos tres parámetros en caliente (incluso mientras la trayectoria está activa).
+- **Inicio y detención suave**:
+  - **Botón verde `Iniciar Trayectoria Yaw` (o activar el *switch*)**: envía conjuntamente `psi_max_angle`, `T_psi`, `T_yaw` y `yaw_enable = true`, cambiando el estado a **`ACTIVA`**.
+  - **Botón rojo `Detener Yaw (Rampa a 0)` (o apagar el *switch*)**: envía `yaw_enable = false` para desacelerar suavemente la referencia de Yaw hasta `0 rad` durante `T_yaw` segundos, pasando el estado a **`DETENIDA`**.
+
+#### 5. Registro de comandos ROS 2 (bitácora inferior)
+Muestra en orden cronológico (`[HH:MM:SS]`) todas las peticiones enviadas por la GUI con etiqueta `[OK  ]` cuando el nodo confirma el cambio (por ejemplo, `/position_control_rhonn -> mass_scale=1.25`) o `[WARN]` si el servicio no está disponible o un valor fue rechazado. Incluye el botón **`Limpiar`** para vaciar el historial entre pruebas.
+
+### Flujo de uso recomendado durante un experimento
+
+1. Inicia PX4 (SITL o hardware) junto con el agente Micro XRCE-DDS y lanza el esquema de control deseado (`rhonn_nn_control.launch.py` o `rvfl_nn_control.launch.py`).
+2. Ejecuta `ros2 run neural_control control_gui.py` y verifica en la barra superior que **Posición**, **Actitud** y **Trayectoria** aparezcan en verde (**activo**).
+3. Espera a que el dron complete el ascenso inicial hasta la altitud nominal (`z_nom_alt`).
+4. Si evaluarás guiñada, configura amplitud/periodo en el **Panel 3** y pulsa **`Iniciar Trayectoria Yaw`**.
+5. En el **Panel 1**, alterna entre **`Base PD`** y **`Neuronal`** en Altura ($Z$) y/o Yaw ($\psi$), y utiliza los **Escalones rápidos** del **Panel 2** para inyectar cambios de masa o inercia y comparar la respuesta transitoria (opcionalmente marcando **`Congelar pesos EKF`** para evaluar el desempeño con pesos fijos).
 
 ---
 
@@ -522,6 +609,10 @@ ros2 param set /attitude_control nn.Q_1 "[2.5e-5, 2.5e-5]"
 ros2 param set /attitude_control nn.Q_2 "[5.0e-6, 5.0e-6]"
 ros2 param set /attitude_control nn.R_1 2.5e-4
 ros2 param set /attitude_control nn.R_2 5.0e-4
+
+# Inyectar perturbación virtual / escalado de inercia en Yaw en línea (rango [0.4, 2.5])
+ros2 param set /attitude_control inertia_psi_scale 1.5
+ros2 param set /attitude_control inertia_psi_scale 1.0
 
 # Modificar parámetros físicos del vehículo
 ros2 param set /attitude_control inertia "[0.0216666667, 0.0216666667, 0.04]"
